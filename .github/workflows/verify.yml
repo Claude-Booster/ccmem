@@ -28,9 +28,39 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout (full history)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      # The real pattern file is gitignored and must never reach the remote. It is excluded
+      # from the content scan below (it legitimately holds pattern text), so a tracked copy
+      # would be an unscanned leak: fail if it is in the head tree or was added/modified in
+      # the range. A deletion is allowed, so a PR can remove an accidentally committed copy.
+      - name: Fail if .githooks/.blocked is tracked
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base="${{ github.event.pull_request.base.sha }}"
+            head="${{ github.event.pull_request.head.sha }}"
+          else
+            base="${{ github.event.before }}"
+            head="${{ github.sha }}"
+          fi
+          bad=0
+          if [ -n "$(git ls-tree -r --name-only "$head" -- .githooks/.blocked)" ]; then
+            echo "::error::.githooks/.blocked is tracked in the checked-out tree"
+            bad=1
+          fi
+          if git cat-file -e "$base^{commit}" 2>/dev/null \
+             && [ -n "$(git log --diff-filter=AM --name-only --format= "$base..$head" -- .githooks/.blocked)" ]; then
+            echo "::error::a commit in this range adds/modifies .githooks/.blocked"
+            bad=1
+          fi
+          if [ "$bad" -ne 0 ]; then
+            echo "Remove it from history/index: git rm --cached .githooks/.blocked (and purge it from the pushed commits)."
+            exit 1
+          fi
 
       - name: Scan for restricted identifiers
         env:
