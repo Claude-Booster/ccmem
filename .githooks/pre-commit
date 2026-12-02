@@ -22,6 +22,17 @@ BLOCKED_FILE="$(git rev-parse --show-toplevel 2>/dev/null)/.githooks/.blocked"
 # BLOCKED_NAME_1 BLOCKED_NAME_2 BLOCKED_EMAIL BLOCKED_ORG BLOCKED_ORG_DOMAIN
 # (opaque labels only — the real values are read from .blocked at runtime)
 
+# 0. The real pattern file must NEVER be committed (it holds the identifiers themselves).
+# It is exempt from the content scan below, so a staged/tracked copy would sail through
+# unscanned. Runs before every early exit so it holds even when .blocked is absent/empty.
+# Blocks when it is staged as added/modified, or is already tracked and stays in the index
+# (a staged deletion, `git rm --cached`, is the fix and is allowed).
+if git diff --cached --name-only --diff-filter=ACMRT 2>/dev/null | grep -qxF '.githooks/.blocked' \
+   || [ -n "$(git ls-files --cached -- .githooks/.blocked 2>/dev/null)" ]; then
+    echo "[pre-commit] BLOCKED: .githooks/.blocked is staged or tracked - it holds the real restricted patterns." >&2
+    echo "  Fix: git rm --cached .githooks/.blocked   (it must stay gitignored)" >&2
+    exit 1
+fi
 if [ ! -f "$BLOCKED_FILE" ]; then
     echo "[pre-commit] WARNING: .githooks/.blocked not found — identifier check skipped."
     echo "  Copy .githooks/.blocked.example to .githooks/.blocked and fill in your patterns."
