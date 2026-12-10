@@ -44,11 +44,21 @@ jobs:
       # harness: the log lists the known misses it still has.
       - name: Harness against the old deployed scan (must fail)
         run: |
-          if VERIFY_LOGIC=.github/tests/baseline/verify-4a42a39.logic.sh bash .github/tests/verify-test.sh; then
-            echo "::error::the old scan passed every harness case; the harness no longer detects its known misses"
+          rc=0
+          VERIFY_LOGIC=.github/tests/baseline/verify-4a42a39.logic.sh bash .github/tests/verify-test.sh \
+            > "$RUNNER_TEMP/baseline.log" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/baseline.log"
+          # It must fail for the right reason: the harness ran to the end (exit 1, no fixture
+          # error) and a known content miss of the old scan is among the failures.
+          if [ "$rc" -ne 1 ] || grep -q 'FIXTURE ERROR' "$RUNNER_TEMP/baseline.log"; then
+            echo "::error::the harness did not run to completion against the old scan (exit $rc)"
             exit 1
           fi
-          echo "As expected, the old scan fails the harness (see the FAIL lines above)."
+          if ! grep -q '^  FAIL: word in a UTF-16LE file' "$RUNNER_TEMP/baseline.log"; then
+            echo "::error::the harness no longer detects a known miss of the old scan (UTF-16LE)"
+            exit 1
+          fi
+          echo "As expected, the old scan fails the harness; its misses are the FAIL lines above."
 
       - name: Hook self-test
         run: bash .githooks/test-hooks.sh

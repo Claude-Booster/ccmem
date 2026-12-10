@@ -31,6 +31,7 @@ trap 'rm -rf "$TMP"' EXIT
 WORD="ZZLEAKWORDZZ"
 PAT_OK="ZZLEAKWORDZZ|zz\\.leak@example\\.com"
 ZERO=0000000000000000000000000000000000000000
+TAB="$(printf '\t')"
 export GIT_AUTHOR_NAME=Developer GIT_AUTHOR_EMAIL=dev@users.noreply.github.com
 export GIT_COMMITTER_NAME=Developer GIT_COMMITTER_EMAIL=dev@users.noreply.github.com
 export GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" GIT_COMMITTER_DATE="2026-01-01T00:00:00Z"
@@ -43,7 +44,11 @@ if [ -n "${VERIFY_LOGIC:-}" ]; then
 else
   echo "workflow file checks:"
   sed -n '/# scan:begin/,/# scan:end/p' "$YML" > "$LOGIC"
-  [ -s "$LOGIC" ] && ok "scan:begin/scan:end markers present" || no "scan:begin/scan:end markers present"
+  if [ "$(grep -c '^ *# scan:begin$' "$YML")" -eq 1 ] && [ "$(grep -c '^ *# scan:end$' "$YML")" -eq 1 ] && [ -s "$LOGIC" ]; then
+    ok "exactly one scan:begin and one scan:end marker"
+  else
+    no "exactly one scan:begin and one scan:end marker"
+  fi
   grep -q '\${{' "$LOGIC" && no "scan block holds no \${{ expression" || ok "scan block holds no \${{ expression"
   n="$(grep -c 'uses: *trufflesecurity/trufflehog@' "$YML")"
   [ "$n" -eq 1 ] && ok "exactly one TruffleHog step" || no "exactly one TruffleHog step (found $n)"
@@ -60,7 +65,8 @@ cat > "$TMP/shim/git" <<EOF
 #!/usr/bin/env bash
 if [ -n "\${SHIM_COUNT:-}" ]; then
   n=\$(( \$(cat "\$SHIM_COUNT" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "\$SHIM_COUNT"
-  [ -n "\${SHIM_LOG:-}" ] && echo "\$n \$*" >> "\$SHIM_LOG"
+  # One line per call, whatever the arguments hold (a newline in a name stays on the line).
+  [ -n "\${SHIM_LOG:-}" ] && printf '%s %s\n' "\$n" "\$(printf '%s ' "\$@" | tr '\n' ' ')" >> "\$SHIM_LOG"
   if [ "\$n" = "\${SHIM_FAIL_AT:-}" ]; then echo "shim: forced git failure" >&2; exit 128; fi
 fi
 exec "$REALGIT" "\$@"
@@ -69,28 +75,38 @@ chmod +x "$TMP/shim/git"
 
 # --- fixture helpers --------------------------------------------------------------
 R=""; IDX=""; TIP=""
+# A fixture that cannot be built aborts the whole run: it must never read as a pass or a fail.
+fx(){ echo "FIXTURE ERROR: $*" >&2; exit 3; }
 mkrepo(){
-  R="$(mktemp -d "$TMP/repo.XXXXXX")"; IDX="$R/.git/fixture-index"; TIP=""
-  git init -q "$R"
+  R="$(mktemp -d "$TMP/repo.XXXXXX")" || fx "mktemp"; IDX="$R/.git/fixture-index"; TIP=""
+  git init -q "$R" || fx "git init"
+}
+# index ENTRY...: add NUL-terminated --index-info entries; git only warns ("Ignoring path")
+# when it refuses a name, so any output at all is a fixture error.
+index(){
+  local msg
+  msg="$(printf '%s\0' "$@" | GIT_INDEX_FILE="$IDX" g update-index -z --index-info 2>&1)" || fx "update-index"
+  [ -z "$msg" ] || fx "update-index refused an entry"
 }
 # protectNTFS off: Git for Windows refuses names such as ':(top)x' or one with a newline in
 # the index by default; these fixtures need them (Linux git accepts them as they are).
 g(){ git -C "$R" -c core.protectNTFS=false "$@"; }
 # put PATH CONTENT [MODE]; CONTENT is printf-interpreted (so \000, \377 work)
 put(){
-  local sha; sha="$(printf "$2" | g hash-object -w --stdin)"
-  printf '%s %s\t%s\0' "${3:-100644}" "$sha" "$1" | GIT_INDEX_FILE="$IDX" g update-index -z --index-info
+  local sha; sha="$(printf "$2" | g hash-object -w --stdin)" || fx "hash-object"
+  index "${3:-100644} $sha${TAB}$1"
 }
 # putfile PATH FILE
 putfile(){
-  local sha; sha="$(g hash-object -w -- "$2")"
-  printf '100644 %s\t%s\0' "$sha" "$1" | GIT_INDEX_FILE="$IDX" g update-index -z --index-info
+  local sha; sha="$(g hash-object -w -- "$2")" || fx "hash-object"
+  index "100644 $sha${TAB}$1"
 }
-del(){ printf '0 %s\t%s\0' "$ZERO" "$1" | GIT_INDEX_FILE="$IDX" g update-index -z --index-info; }
+del(){ index "0 $ZERO${TAB}$1"; }
 snap(){
-  local t; t="$(GIT_INDEX_FILE="$IDX" g write-tree)"
-  if [ -n "$TIP" ]; then TIP="$(printf '%s\n' "$1" | g commit-tree "$t" -p "$TIP")"
-  else TIP="$(printf '%s\n' "$1" | g commit-tree "$t")"; fi
+  local t; t="$(GIT_INDEX_FILE="$IDX" g write-tree)" || fx "write-tree"
+  if [ -n "$TIP" ]; then TIP="$(printf '%s\n' "$1" | g commit-tree "$t" -p "$TIP")" || fx "commit-tree"
+  else TIP="$(printf '%s\n' "$1" | g commit-tree "$t")" || fx "commit-tree"; fi
+  [ -n "$TIP" ] || fx "empty commit id"
 }
 # base: a repo with one clean commit; BASE is that commit
 base(){ mkrepo; put README.md 'clean readme\n'; snap "initial"; BASE="$TIP"; }
@@ -105,10 +121,13 @@ run(){
 }
 pr(){ run pull_request "$BASE" "$TIP" "$@"; }
 leaked(){ grep -aiqF -e "$WORD" -e "zz.leak@example" -e "$PAT_OK" "$OUT"; }
+# A "fail" counts only when the step stopped for a reason it reported: an ::error:: line or the
+# shim's forced git failure. A crash for any other reason is not a detection.
 expect(){ # pass|fail NAME
   local v=1
   if leaked; then no "$2 (log echoes restricted text)"; return; fi
-  if [ "$1" = pass ]; then [ "$RC" -eq 0 ] && v=0; else [ "$RC" -ne 0 ] && v=0; fi
+  if [ "$1" = pass ]; then [ "$RC" -eq 0 ] && v=0
+  else [ "$RC" -ne 0 ] && grep -aqE '::error::|shim: forced git failure' "$OUT" && v=0; fi
   if [ "$v" -eq 0 ]; then ok "$2"; else no "$2 (want $1, exit $RC)"; sed 's/^/      | /' "$OUT" | tail -5; fi
 }
 
@@ -203,7 +222,8 @@ base; put .githooks/.blocked.example "# example\n$WORD\n"; snap "feat: example";
 expect fail "word inside .githooks/.blocked.example"
 
 if [ -f "$SRC/.githooks/.blocked.example" ]; then
-  ex83="$(grep -vE '^[[:space:]]*(#|$)' "$SRC/.githooks/.blocked.example" | tail -1)"
+  ex83="$(tr -d '\r' < "$SRC/.githooks/.blocked.example" | grep -vE '^[[:space:]]*(#|$)' | tail -1)"
+  [ -n "$ex83" ] || fx "no default pattern in .blocked.example"
   base; putfile .githooks/.blocked.example "$SRC/.githooks/.blocked.example"; snap "feat: stock example"
   pr "$ex83"
   expect pass "stock .blocked.example is clean against its own default 8.3 pattern"
@@ -223,7 +243,7 @@ else
   calls="$(cat "$TMP/shim.count")"
   i=1
   while [ "$i" -le "$calls" ]; do
-    what="$(sed -n "${i}p" "$TMP/shim.log" | cut -d' ' -f2-3)"
+    what="$(grep "^$i " "$TMP/shim.log" | cut -d' ' -f2-3)"
     case "$what" in
       # A failing base lookup only widens the scan to the whole history of head.
       "cat-file -e") i=$((i + 1)); continue ;;

@@ -2,6 +2,7 @@
 # before the fail-closed rewrite (blob 4a42a39). Mechanical copy: its two run: blocks, each in
 # its own subshell as in Actions, with ${{ }} expressions replaced by the BASE_SHA, HEAD_SHA and
 # EVENT_NAME variables. Kept only so selftest can show which known misses the old scan has.
+# Each block runs in a plain subshell (no || or &&), so errexit applies inside it as in a step.
 ( set -euo pipefail
 set -euo pipefail
 if [ "$EVENT_NAME" = "pull_request" ]; then
@@ -25,7 +26,7 @@ if [ "$bad" -ne 0 ]; then
   echo "Remove it from history/index: git rm --cached .githooks/.blocked (and purge it from the pushed commits)."
   exit 1
 fi
-) || exit 1
+)
 (
 set -euo pipefail
 if [ -z "${BLOCKED_PATTERNS:-}" ]; then
