@@ -56,6 +56,9 @@ else
     && ok "TruffleHog image pinned by digest" || no "TruffleHog image pinned by digest"
   grep -Eq "cancel-in-progress: *\\\$\\{\\{ *github\\.event_name *== *'pull_request' *\\}\\}" "$YML" \
     && ok "cancel-in-progress only for pull_request" || no "cancel-in-progress only for pull_request"
+  # A shared group cancels a PENDING push run even without cancel-in-progress.
+  grep -Eq '^ *group: .*github\.run_id' "$YML" \
+    && ok "each push run has its own concurrency group" || no "each push run has its own concurrency group"
 fi
 
 # --- git shim: fails the Nth git call (SHIM_FAIL_AT) and logs each call -----------
@@ -214,6 +217,20 @@ expect fail "tracked .githooks/.blocked"
 mkrepo; put src/a.txt 'clean\n'; snap "initial"; put .githooks/.blocked 'ZZSOMETHING\n'; snap "oops"
 del .githooks/.blocked; snap "remove"; run push "$ZERO" "$TIP"
 expect fail ".githooks/.blocked added then deleted, unknown base"
+
+# Side branch adds .blocked and deletes it again, then is merged: the merge matches its first
+# parent for that path, so only --full-history walks the side branch.
+base; put src/a.txt 'clean\n'; snap "main work"; M1="$TIP"
+TIP="$BASE"; del src/a.txt; put .githooks/.blocked 'ZZSOMETHING\n'; snap "side: oops"
+del .githooks/.blocked; snap "side: remove"; SIDE="$TIP"; put src/a.txt 'clean\n'
+TIP="$(printf 'merge side\n' | g commit-tree "$(GIT_INDEX_FILE="$IDX" g write-tree)" -p "$M1" -p "$SIDE")" || fx "merge commit"
+pr
+expect fail ".githooks/.blocked added then deleted on a merged side branch"
+
+# A symlink .blocked already in base is turned into a real file (type change), then deleted.
+base; put .githooks/.blocked 'elsewhere' 120000; snap "link"; BASE="$TIP"
+put .githooks/.blocked 'ZZSOMETHING\n'; snap "retype"; del .githooks/.blocked; snap "remove"; pr
+expect fail ".githooks/.blocked retyped from a symlink, then deleted"
 
 base; put .githooks/.blocked 'ZZSOMETHING\n'; snap "oops"; BASE="$TIP"; del .githooks/.blocked; snap "remove it"; pr
 expect pass "a PR that only deletes an already-tracked .githooks/.blocked passes"
