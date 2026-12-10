@@ -1,0 +1,54 @@
+# Self-test for the commit guard itself (ccmem only; setup-commit-guard.ps1 never
+# deploys this file). Runs the fixture harness for the verify.yml scan and the hook
+# self-test. Needs no secrets: every pattern and test word is fake.
+
+name: selftest
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: selftest-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The hook self-test needs a secret scanner (the pre-commit hook fails closed
+      # without one). Pinned release, checked against its published SHA-256.
+      - name: Install gitleaks
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          set -euo pipefail
+          f="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSLo "$RUNNER_TEMP/$f" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$f"
+          echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP/bin" gitleaks
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # The scan deployed before the fail-closed rewrite (blob 4a42a39) must FAIL the
+      # harness: the log lists the known misses it still has.
+      - name: Harness against the old deployed scan (must fail)
+        run: |
+          if VERIFY_LOGIC=.github/tests/baseline/verify-4a42a39.logic.sh bash .github/tests/verify-test.sh; then
+            echo "::error::the old scan passed every harness case; the harness no longer detects its known misses"
+            exit 1
+          fi
+          echo "As expected, the old scan fails the harness (see the FAIL lines above)."
+
+      - name: Hook self-test
+        run: bash .githooks/test-hooks.sh
