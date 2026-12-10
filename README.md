@@ -34,8 +34,9 @@ Also with strict on:
   when `.gitleaks.toml` cannot be parsed, so a broken config blocks in both modes.
 
 Value rule (git boolean parsing): `true`, `yes`, `on`, `1` (any case) = strict;
-`false`, `no`, `off`, `0` or unset = off (default); any other value = strict (fails
-closed). A repo-local setting overrides the global one. The value is read with
+`false`, `no`, `off`, `0`, an empty value (`commitguard.strict=`) or unset = off
+(default); any other value = strict (fails closed). An empty value therefore turns
+strict off. A repo-local setting overrides the global one. The value is read with
 `git config --bool`, which every git version supports. The worktree fallback needs
 git 2.31 or newer (`--path-format`); on older git a strict worktree without its own
 `.blocked` blocks.
@@ -46,5 +47,9 @@ On a hit the hooks never echo the matched text: `pre-push` names the commit, tag
 pushed object by sha, and `pre-commit` names a matching file by its staged blob sha
 (`git ls-files -s | grep <sha>` finds it). Identity hits print only the label
 (`user.name`, `GIT_AUTHOR_EMAIL`, and so on).
+
+Under strict with no `.blocked` anywhere, a delete-only push (`git push --delete`) is
+blocked too. Without strict, a missing `.blocked` skips the check: `pre-commit` prints a
+warning, while `commit-msg`, `tag` and `pre-push` skip silently.
 
 Tests: `bash .githooks/test-hooks.sh`.

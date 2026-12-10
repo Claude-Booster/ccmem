@@ -12,7 +12,7 @@
 # the range. Content that was added then removed within the range is not caught
 # here — rewrite history to purge that.
 #
-# Real patterns live in .githooks/.blocked (gitignored); absent => skip.
+# Real patterns live in .githooks/.blocked (gitignored); absent => skip (unless commitguard.strict).
 #
 # Activate with: git config core.hooksPath .githooks
 
