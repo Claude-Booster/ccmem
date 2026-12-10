@@ -40,6 +40,10 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP/bin" gitleaks
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
+      # The canonical scan must pass every case (and the workflow-file checks).
+      - name: Harness against .github/workflows/verify.yml
+        run: bash .github/tests/verify-test.sh
+
       # The scan deployed before the fail-closed rewrite (blob 4a42a39) must FAIL the
       # harness: the log lists the known misses it still has.
       - name: Harness against the old deployed scan (must fail)
