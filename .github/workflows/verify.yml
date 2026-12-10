@@ -18,6 +18,7 @@
 # tags, a word split across lines, encodings other than UTF-8/ASCII and UTF-16 (for
 # example base64), and a pull request that edits this workflow itself (on
 # pull_request the PR's own copy runs; guard it with CODEOWNERS or a ruleset).
+# Fork and Dependabot PRs get no secrets, so the scan fails closed on them (by design).
 #
 # .githooks/.blocked.example is scanned like any other file. Older copies of it held a
 # sample short path in a comment that the default 8.3 pattern matches, so a full-history
@@ -32,9 +33,10 @@ on:
     branches: [main, master]
 
 concurrency:
-  group: verify-${{ github.ref }}
-  # Only a superseded PR run is cancelled: a cancelled push run would leave the commits
-  # of that push unverified.
+  # A push run gets a group of its own: in a shared group a newer run cancels the PENDING
+  # one even without cancel-in-progress, and the commits of that push would go unverified.
+  # PR runs share a group per ref, and only a superseded PR run is cancelled.
+  group: verify-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -106,11 +108,12 @@ jobs:
           # 0) The real pattern file is gitignored and must never reach the remote. Its
           #    content is skipped by the scan below (it legitimately holds pattern text), so
           #    a tracked copy is an unscanned leak: fail if it is in the head tree or any
-          #    commit of the range adds or modifies it (also when it is deleted again later,
-          #    and also with an unknown base, where the range is the whole history). A pure
-          #    deletion is allowed, so a PR can remove an accidentally committed copy.
+          #    commit of the range adds, modifies or retypes it (also when it is deleted again
+          #    later, on a merged side branch too: --full-history, and also with an unknown base,
+          #    where the range is the whole history). A pure deletion is allowed, so a PR can
+          #    remove an accidentally committed copy.
           git ls-tree -r --name-only "$HEAD_SHA" -- .githooks/.blocked > "$tmp/blk.head"
-          git log -m --no-renames --diff-filter=AM --name-only --format= "$range" -- .githooks/.blocked > "$tmp/blk.range"
+          git log -m --full-history --no-renames --diff-filter=d --name-only --format= "$range" -- .githooks/.blocked > "$tmp/blk.range"
           if [ -s "$tmp/blk.head" ] || [ -s "$tmp/blk.range" ]; then
             echo "::error::.githooks/.blocked is tracked, or a commit in this range adds or modifies it"
             echo "Remove it from the index and the pushed history: git rm --cached .githooks/.blocked"
@@ -122,7 +125,7 @@ jobs:
           #    substitution would hide it). -z keeps any filename intact. Deleted paths are
           #    dropped (--diff-filter=d), with no object lookup, so a submodule path is still
           #    scanned as a name.
-          git log -z -m --no-renames --diff-filter=d --name-only --format= "$range" > "$tmp/names.all"
+          git log -z -m --root --no-renames --diff-filter=d --name-only --format= "$range" > "$tmp/names.all"
           # LC_ALL=C: compare names byte for byte. In a locale collation, two different names
           # can compare equal and `sort -u` would silently drop one of them.
           LC_ALL=C sort -zu "$tmp/names.all" > "$tmp/names"
@@ -160,7 +163,7 @@ jobs:
             # 'binary' .gitattributes are still scanned. --literal-pathspecs: a filename such
             # as ':(top)x' is a name, not pathspec magic. LC_ALL=C: awk handles every byte
             # (NUL, invalid UTF-8) as a byte, never as a broken character.
-            git --literal-pathspecs log -p -m --full-history -U0 --text --no-textconv --no-ext-diff \
+            git --literal-pathspecs log -p -m --root --full-history -U0 --text --no-textconv --no-ext-diff \
                 --no-color --no-renames --format= "$range" -- "$f" > "$tmp/diff"
             LC_ALL=C awk '/^diff --git / { h = 0; next } /^@@/ { h = 1; next } h && /^\+/ { print substr($0, 2) }' \
               "$tmp/diff" > "$tmp/added"
