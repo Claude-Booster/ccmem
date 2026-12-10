@@ -364,14 +364,17 @@ echo "commit id cases:"
 base; put src/a.txt 'clean\n'; snap "feat: a"; run pull_request "not-a-commit-id" "$TIP"
 expect fail "a base id that is not hex fails"
 
-echo "git failure cases (each git call forced to fail in turn):"
-base; put src/a.txt 'clean\n'; snap "feat: a"; put src/b.txt 'clean\n'; snap "feat: b"
-: > "$TMP/shim.count"; : > "$TMP/shim.log"
-SHIM_COUNT="$TMP/shim.count" SHIM_LOG="$TMP/shim.log" RUNPATH="$TMP/shim:$PATH" pr
-if [ "$RC" -ne 0 ]; then
-  no "clean run through the git shim passes (exit $RC)"
-else
-  ok "clean run through the git shim passes"
+# shimloop LABEL: the fixture just built (BASE, TIP) is run once clean through the git shim,
+# then once per git call with that call forced to fail; every one of those runs must fail.
+shimloop(){
+  : > "$TMP/shim.count"; : > "$TMP/shim.log"
+  SHIM_COUNT="$TMP/shim.count" SHIM_LOG="$TMP/shim.log" RUNPATH="$TMP/shim:$PATH" pr
+  if [ "$RC" -ne 0 ]; then
+    no "clean run through the git shim passes: $1 (exit $RC)"
+    return
+  fi
+  ok "clean run through the git shim passes: $1"
+  local calls i what
   calls="$(cat "$TMP/shim.count")"
   i=1
   while [ "$i" -le "$calls" ]; do
@@ -382,10 +385,19 @@ else
     esac
     : > "$TMP/shim.count"
     SHIM_COUNT="$TMP/shim.count" SHIM_FAIL_AT="$i" RUNPATH="$TMP/shim:$PATH" pr
-    expect fail "git call #$i ($what) failing fails the step"
+    expect fail "git call #$i ($what) failing fails the step: $1"
     i=$((i + 1))
   done
-fi
+}
+
+echo "git failure cases (each git call forced to fail in turn):"
+base; put src/a.txt 'clean\n'; snap "feat: a"; put src/b.txt 'clean\n'; snap "feat: b"
+shimloop "plain files"
+
+# A modified UTF-16 file also reads the old blob and runs the decoder.
+base; put src/le.txt "\377\376$(u16 le "first")"; snap "feat: utf16"; BASE="$TIP"
+put src/le.txt "\377\376$(u16 le "first")$(u16 le "second")"; snap "feat: utf16 edit"
+shimloop "modified UTF-16 file"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

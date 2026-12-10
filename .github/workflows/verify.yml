@@ -29,9 +29,13 @@
 # Known gaps (not scanned here): submodule contents; tags; pieces of a split word that are
 # separated by an unchanged or removed line, a hunk boundary, other text, or by more than 3
 # line breaks; a word split across the lines of a commit message; encodings other than
-# UTF-8/ASCII and UTF-16 (for example UTF-32 or base64); and a pull request that edits this
+# UTF-8/ASCII and UTF-16 (for example UTF-32 or base64); BOM-less UTF-16 made mostly of
+# non-Latin letters (not recognised as UTF-16: only its ASCII words are found); and a pull request that edits this
 # workflow itself (on pull_request the PR's own copy runs; guard it with CODEOWNERS or a
 # ruleset). Fork and Dependabot PRs get no secrets, so the scan fails closed on them (by design).
+#
+# Fail-closed side effect: a changed file that starts with FF FE / FE FF, or looks like UTF-16,
+# but does not decode strictly (odd length, a lone surrogate) fails the step, with no allow-list.
 #
 # KNOWN GAP, TruffleHog: it runs with --only-verified, so a detected secret that the provider
 # cannot confirm as live (revoked, rotated, a private or self-hosted service, a detector
