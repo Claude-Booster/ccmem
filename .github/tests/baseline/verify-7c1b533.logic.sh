@@ -1,0 +1,134 @@
+# Baseline for .github/tests/verify-test.sh: the scan logic of the canonical verify.yml before
+# the superset merge (blob 7c1b533, PR #30). Mechanical copy of the block between its scan:begin
+# and scan:end markers, de-indented. Kept only so selftest can show which new cases it misses.
+# scan:begin
+set -euo pipefail
+die() { echo "::error::$*"; exit 1; }
+[ -n "${BLOCKED_PATTERNS:-}" ] || die "BLOCKED_PATTERNS secret is not set. Re-run setup-commit-guard.ps1."
+[ -n "${HEAD_SHA:-}" ] || die "no head commit given."
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+git rev-parse --verify --quiet "$HEAD_SHA^{commit}" > "$tmp/head" \
+  || die "head commit not found in the checkout."
+# Every commit in the range is scanned, not only the net diff: a word added in one
+# commit and removed in the next is still published in history. First push or
+# unknown base -> the whole history of head, root commit included.
+if git cat-file -e "${BASE_SHA:-}^{commit}" 2>/dev/null; then
+  range="$BASE_SHA..$HEAD_SHA"
+else
+  range="$HEAD_SHA"
+fi
+git rev-list --count "$range" > "$tmp/count"
+commits="$(cat "$tmp/count")"
+[ "$commits" -gt 0 ] || die "nothing to scan: the range holds no commits."
+
+# hit FILE: 0 = a restricted pattern matches, 1 = no match. Any other grep exit
+# (a malformed pattern is exit 2) fails the whole step, so it is never read as
+# "clean". grep reads a regular file here, never a pipe: with `grep -q` at the end
+# of a pipe, an early match makes the writer die of SIGPIPE and `pipefail` then
+# turns a real match into "no match". -a: NUL bytes or invalid UTF-8 never turn
+# the file into "binary" with its matches hidden.
+hit() {
+  local rc=0
+  grep -qaiE -- "$BLOCKED_PATTERNS" "$1" || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    1) return 1 ;;
+    *) die "restricted-pattern scan failed (grep exit $rc); check the BLOCKED_PATTERNS secret syntax." ;;
+  esac
+}
+: > "$tmp/empty"
+hit "$tmp/empty" || true   # a malformed pattern stops the step here
+printf '\n' > "$tmp/blank"
+if hit "$tmp/blank"; then
+  die "BLOCKED_PATTERNS matches an empty line (empty alternative or stray newline); fix the secret."
+fi
+
+fail=0
+
+# 0) The real pattern file is gitignored and must never reach the remote. Its
+#    content is skipped by the scan below (it legitimately holds pattern text), so
+#    a tracked copy is an unscanned leak: fail if it is in the head tree or any
+#    commit of the range adds, modifies or retypes it (also when it is deleted again
+#    later, on a merged side branch too: --full-history, and also with an unknown base,
+#    where the range is the whole history). A pure deletion is allowed, so a PR can
+#    remove an accidentally committed copy.
+git ls-tree -r --name-only "$HEAD_SHA" -- .githooks/.blocked > "$tmp/blk.head"
+git log -m --full-history --no-renames --diff-filter=d --name-only --format= "$range" -- .githooks/.blocked > "$tmp/blk.range"
+if [ -s "$tmp/blk.head" ] || [ -s "$tmp/blk.range" ]; then
+  echo "::error::.githooks/.blocked is tracked, or a commit in this range adds or modifies it"
+  echo "Remove it from the index and the pushed history: git rm --cached .githooks/.blocked"
+  fail=1
+fi
+
+# 1) Changed paths and added lines, in every commit of the range. The path list is
+#    written to a file first, so a failing git is a failing step (a process
+#    substitution would hide it). -z keeps any filename intact. Deleted paths are
+#    dropped (--diff-filter=d), with no object lookup, so a submodule path is still
+#    scanned as a name.
+git log -z -m --root --no-renames --diff-filter=d --name-only --format= "$range" > "$tmp/names.all"
+# LC_ALL=C: compare names byte for byte. In a locale collation, two different names
+# can compare equal and `sort -u` would silently drop one of them.
+LC_ALL=C sort -zu "$tmp/names.all" > "$tmp/names"
+
+n=0
+while IFS= read -r -d '' -u 3 f; do
+  [ -n "$f" ] || continue
+  n=$((n + 1))
+  # The real pattern file is checked by step 0, by exact name. A pathspec exclude
+  # would also skip a DIRECTORY of that name. .githooks/.blocked.example IS scanned.
+  case "$f" in .githooks/.blocked) continue ;; esac
+
+  # Paths are scanned too, mirroring the local pre-commit hook. A path that matches
+  # is reported by number only: a restricted word must not be echoed into the log.
+  pathhit=0
+  printf '%s\n' "$f" > "$tmp/path"
+  # A name split across lines (a newline inside it) is one path, not two: test it
+  # again with newlines turned into spaces, so it cannot hide a word, and so the
+  # sanitised label below can never show one.
+  printf '%s' "$f" | tr '\n\r' '  ' > "$tmp/path2"
+  if hit "$tmp/path" || hit "$tmp/path2"; then
+    pathhit=1
+    echo "::error::changed path #$n matches a restricted pattern (name not echoed)"
+    fail=1
+  fi
+  if [ "$pathhit" -eq 1 ]; then
+    label="path #$n"
+  else
+    label="${f//[^[:alnum:]._\/ -]/?}"   # no newline or workflow-command characters
+  fi
+
+  # Added lines only: after the first @@ of a file diff every line that starts with
+  # + is an added line, including one whose content starts with +; each per-commit
+  # 'diff --git' header resets the state. --text: binary files and a '-diff' or
+  # 'binary' .gitattributes are still scanned. --literal-pathspecs: a filename such
+  # as ':(top)x' is a name, not pathspec magic. LC_ALL=C: awk handles every byte
+  # (NUL, invalid UTF-8) as a byte, never as a broken character.
+  git --literal-pathspecs log -p -m --root --full-history -U0 --text --no-textconv --no-ext-diff \
+      --no-color --no-renames --format= "$range" -- "$f" > "$tmp/diff"
+  LC_ALL=C awk '/^diff --git / { h = 0; next } /^@@/ { h = 1; next } h && /^\+/ { print substr($0, 2) }' \
+    "$tmp/diff" > "$tmp/added"
+  # UTF-16 (as written by Windows PowerShell 5.1 `>`): ASCII text in UTF-16 LE or BE
+  # is the same text with a NUL beside each byte, so drop the NULs and scan again.
+  tr -d '\000' < "$tmp/added" > "$tmp/added.nonul"
+  if hit "$tmp/added" || hit "$tmp/added.nonul"; then
+    echo "::error::restricted identifier found in added lines of: $label"
+    fail=1
+  fi
+done 3< "$tmp/names"
+
+# 2) Commit author/committer identity and commit messages across the range.
+git log --format='%an %ae|%cn %ce%n%B' "$range" > "$tmp/ident"
+if hit "$tmp/ident"; then
+  echo "::error::a commit author/committer identity or message matches a restricted pattern"
+  fail=1
+fi
+
+if [ "$fail" -ne 0 ]; then
+  echo "Verification failed — restricted content present. See annotations above."
+  exit 1
+fi
+echo "Scanned $commits commit(s) and $n changed path(s): no restricted identifiers found."
+# scan:end

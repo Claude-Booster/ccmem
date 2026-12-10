@@ -30,6 +30,9 @@ trap 'rm -rf "$TMP"' EXIT
 
 WORD="ZZLEAKWORDZZ"
 PAT_OK="ZZLEAKWORDZZ|zz\\.leak@example\\.com"
+# A fake word with a non-ASCII letter (U+00FC, UTF-8 bytes C3 BC), and a fake two-word phrase.
+WORD_U="$(printf 'ZZ\303\274BERZZ')"
+PHRASE="zzleak word"
 ZERO=0000000000000000000000000000000000000000
 TAB="$(printf '\t')"
 export GIT_AUTHOR_NAME=Developer GIT_AUTHOR_EMAIL=dev@users.noreply.github.com
@@ -56,6 +59,8 @@ else
     && ok "TruffleHog image pinned by digest" || no "TruffleHog image pinned by digest"
   grep -Eq "cancel-in-progress: *\\\$\\{\\{ *github\\.event_name *== *'pull_request' *\\}\\}" "$YML" \
     && ok "cancel-in-progress only for pull_request" || no "cancel-in-progress only for pull_request"
+  grep -q '^# KNOWN GAP, TruffleHog: it runs with --only-verified' "$YML" \
+    && ok "header documents the --only-verified gap" || no "header documents the --only-verified gap"
   # A shared group cancels a PENDING push run even without cancel-in-progress.
   grep -Eq '^ *group: .*github\.run_id' "$YML" \
     && ok "each push run has its own concurrency group" || no "each push run has its own concurrency group"
@@ -123,7 +128,7 @@ run(){
       bash --noprofile --norc -eo pipefail "$LOGIC" ) > "$OUT" 2>&1 || RC=$?
 }
 pr(){ run pull_request "$BASE" "$TIP" "$@"; }
-leaked(){ grep -aiqF -e "$WORD" -e "zz.leak@example" -e "$PAT_OK" "$OUT"; }
+leaked(){ grep -aiqF -e "$WORD" -e "zz.leak@example" -e "$PAT_OK" -e "$WORD_U" -e "$PHRASE" "$OUT"; }
 # A "fail" counts only when the step stopped for a reason it reported: an ::error:: line or the
 # shim's forced git failure. A crash for any other reason is not a detection.
 expect(){ # pass|fail NAME
@@ -249,14 +254,143 @@ fi
 base; run push "$TIP" "$TIP"
 expect fail "empty range (nothing to scan) fails"
 
-echo "git failure cases (each git call forced to fail in turn):"
-base; put src/a.txt 'clean\n'; snap "feat: a"; put src/b.txt 'clean\n'; snap "feat: b"
-: > "$TMP/shim.count"; : > "$TMP/shim.log"
-SHIM_COUNT="$TMP/shim.count" SHIM_LOG="$TMP/shim.log" RUNPATH="$TMP/shim:$PATH" pr
-if [ "$RC" -ne 0 ]; then
-  no "clean run through the git shim passes (exit $RC)"
-else
-  ok "clean run through the git shim passes"
+# --- cases added with the superset merge (gitlinks, UTF-16 decoding, split words) ---------
+# The old canonical (baseline/verify-7c1b533.logic.sh) misses most of these; selftest lists
+# them in baseline/expected-misses-7c1b533.txt and fails if that list ever changes.
+# u16 le|be TEXT: printf-ready UTF-16 bytes of TEXT plus a newline; '~' stands for U+00FC.
+u16(){
+  local e="$1" t="$2" c b out="" i
+  for ((i = 0; i < ${#t}; i++)); do
+    c="${t:i:1}"; b="$c"; [ "$c" = "~" ] && b='\374'
+    if [ "$e" = le ]; then out+="$b\\000"; else out+="\\000$b"; fi
+  done
+  if [ "$e" = le ]; then out+='\n\000'; else out+='\000\n'; fi
+  printf '%s' "$out"
+}
+SUB1=1111111111111111111111111111111111111111
+SUB2=2222222222222222222222222222222222222222
+# gitlink PATH COMMIT: a submodule pointer (mode 160000); the commit need not exist.
+gitlink(){ index "160000 $2${TAB}$1"; }
+
+echo "gitlink (submodule pointer) cases:"
+base; gitlink vendor/sub "$SUB1"; snap "feat: add submodule"; pr
+expect fail "added gitlink fails"
+
+base; gitlink vendor/sub "$SUB1"; snap "feat: add submodule"; BASE="$TIP"
+gitlink vendor/sub "$SUB2"; snap "chore: bump submodule"; pr
+expect fail "changed gitlink fails"
+
+base; put vendor/sub 'a plain file\n'; snap "feat: file"; BASE="$TIP"
+gitlink vendor/sub "$SUB1"; snap "feat: file becomes submodule"; pr
+expect fail "file replaced by a gitlink fails"
+
+base; gitlink vendor/sub "$SUB1"; snap "feat: add submodule"; BASE="$TIP"
+put src/a.txt 'clean\n'; snap "feat: add a"; pr
+expect pass "unchanged gitlink next to a clean change passes"
+
+base; gitlink vendor/sub "$SUB1"; snap "feat: add submodule"; BASE="$TIP"
+del vendor/sub; snap "chore: remove submodule"; pr
+expect pass "removed gitlink passes"
+
+base; gitlink vendor/sub "$SUB1"; snap "feat: add submodule"; BASE="$TIP"
+put vendor/sub "\377\376c\000l\000e\000a\000n\000\n\000"; snap "chore: submodule becomes a UTF-16 file"; pr
+expect pass "gitlink replaced by a clean UTF-16 file passes"
+
+base; gitlink "docs/$WORD" "$SUB1"; snap "feat: add submodule"; pr
+expect fail "gitlink whose path holds the word fails"
+
+echo "UTF-16 cases (decoded; non-ASCII word; with and without BOM):"
+base; put src/le.txt "\377\376$(u16 le "see ZZ~BERZZ")"; snap "feat: utf16le bom"; pr "$WORD_U"
+expect fail "non-ASCII word in a UTF-16LE file with BOM"
+
+base; put src/be.txt "\376\377$(u16 be "see ZZ~BERZZ")"; snap "feat: utf16be bom"; pr "$WORD_U"
+expect fail "non-ASCII word in a UTF-16BE file with BOM"
+
+base; put src/le.txt "$(u16 le "see ZZ~BERZZ")"; snap "feat: utf16le nobom"; pr "$WORD_U"
+expect fail "non-ASCII word in a UTF-16LE file without BOM"
+
+base; put src/be.txt "$(u16 be "see ZZ~BERZZ")"; snap "feat: utf16be nobom"; pr "$WORD_U"
+expect fail "non-ASCII word in a UTF-16BE file without BOM"
+
+base; put src/le.txt "$(u16 le "see $WORD")"; snap "feat: utf16le nobom ascii"; pr
+expect fail "ASCII word in a UTF-16LE file without BOM"
+
+base; put src/be.txt "$(u16 be "see $WORD")"; snap "feat: utf16be nobom ascii"; pr
+expect fail "ASCII word in a UTF-16BE file without BOM"
+
+base; put src/le.txt "\377\376$(u16 le "first line")"; snap "feat: utf16 base"; BASE="$TIP"
+put src/le.txt "\377\376$(u16 le "first line")$(u16 le "ZZ~BERZZ")"; snap "feat: add a line"; pr "$WORD_U"
+expect fail "non-ASCII word added to an existing UTF-16LE file"
+
+base; put src/le.txt "\377\376$(u16 le "clean ZZ~OTHERZZ")"; snap "feat: utf16le clean"; pr "$WORD_U"
+expect pass "clean non-ASCII UTF-16LE file with BOM passes"
+
+base; put src/be.txt "$(u16 be "clean ZZ~OTHERZZ")"; snap "feat: utf16be clean"; pr "$WORD_U"
+expect pass "clean non-ASCII UTF-16BE file without BOM passes"
+
+base; put src/odd.txt "\377\376Z\000Z"; snap "feat: broken utf16"; pr
+expect fail "UTF-16 file that cannot be decoded fails closed"
+
+mkdir -p "$TMP/nopy"; printf '#!/bin/sh\nexit 1\n' > "$TMP/nopy/python3"; chmod +x "$TMP/nopy/python3"
+base; put src/le.txt "\377\376$(u16 le "clean")"; snap "feat: utf16le clean"; RUNPATH="$TMP/nopy:$PATH" pr
+expect fail "a failing UTF-16 decoder fails closed"
+
+echo "split-word cases (a word broken by line breaks in added lines):"
+base; put src/a.txt 'ZZLEAK\nWORDZZ\n'; snap "feat: split"; pr
+expect fail "word split across two added lines"
+
+base; put src/a.txt 'ZZLEAK-\nWORDZZ\n'; snap "feat: split hyphen"; pr
+expect fail "word split with a trailing hyphen"
+
+base; put src/a.txt 'ZZLEAK\\\nWORDZZ\n'; snap "feat: split backslash"; pr
+expect fail "word split with a trailing backslash"
+
+base; put src/a.txt 'ZZ\nLEAK\nWORD\nZZ\n'; snap "feat: split four"; pr
+expect fail "word split across four added lines (three line breaks)"
+
+base; put src/a.txt '    ZZLEAK  \r\n\t WORDZZ\r\n'; snap "feat: split crlf"; pr
+expect fail "word split across indented CRLF lines"
+
+base; put src/a.txt 'ZZLEAK\n  WORD\n'; snap "feat: phrase"; pr "$PHRASE"
+expect fail "two-word phrase wrapped across added lines"
+
+base; put src/le.txt "\377\376$(u16 le ZZLEAK)$(u16 le WORDZZ)"; snap "feat: utf16 split"; pr
+expect fail "word split across two lines of a UTF-16LE file"
+
+base; put src/a.txt 'ZZLEAK\n'; snap "feat: first piece"; put src/a.txt 'ZZLEAK\nWORDZZ\n'; snap "feat: second piece"; pr
+expect fail "word split across two commits"
+
+base; put src/le.txt "\377\376$(u16 le "ZZ~BE")"; snap "feat: first piece"
+put src/le.txt "\377\376$(u16 le "ZZ~BE")$(u16 le "RZZ")"; snap "feat: second piece"; pr "$WORD_U"
+expect fail "non-ASCII word split across two commits of a UTF-16LE file"
+
+base; put src/le.txt "\377\376$(u16 le "ZZ~BE")$(u16 le "RZZ")"; snap "feat: utf16 split"; pr "$WORD_U"
+expect fail "non-ASCII word split across two lines of a UTF-16LE file"
+
+base; put src/a.txt 'a\nb\nc\nd\nZZ\nLEAK\nWORD\nZZ\n'; snap "feat: split late"; pr
+expect fail "word split across lines 5 to 8 (second join window)"
+
+base; put src/a.txt 'alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\n'; snap "feat: clean lines"; pr
+expect pass "many clean consecutive lines pass"
+
+echo "commit id cases:"
+base; put src/a.txt 'clean\n'; snap "feat: a"; run pull_request "not-a-commit-id" "$TIP"
+expect fail "a base id that is not hex fails"
+
+base; put src/a.txt 'clean\n'; snap "feat: a"; run pull_request "$BASE" "not-a-commit-id"
+expect fail "a head id that is not hex fails"
+
+# shimloop LABEL: the fixture just built (BASE, TIP) is run once clean through the git shim,
+# then once per git call with that call forced to fail; every one of those runs must fail.
+shimloop(){
+  : > "$TMP/shim.count"; : > "$TMP/shim.log"
+  SHIM_COUNT="$TMP/shim.count" SHIM_LOG="$TMP/shim.log" RUNPATH="$TMP/shim:$PATH" pr
+  if [ "$RC" -ne 0 ]; then
+    no "clean run through the git shim passes: $1 (exit $RC)"
+    return
+  fi
+  ok "clean run through the git shim passes: $1"
+  local calls i what
   calls="$(cat "$TMP/shim.count")"
   i=1
   while [ "$i" -le "$calls" ]; do
@@ -267,10 +401,19 @@ else
     esac
     : > "$TMP/shim.count"
     SHIM_COUNT="$TMP/shim.count" SHIM_FAIL_AT="$i" RUNPATH="$TMP/shim:$PATH" pr
-    expect fail "git call #$i ($what) failing fails the step"
+    expect fail "git call #$i ($what) failing fails the step: $1"
     i=$((i + 1))
   done
-fi
+}
+
+echo "git failure cases (each git call forced to fail in turn):"
+base; put src/a.txt 'clean\n'; snap "feat: a"; put src/b.txt 'clean\n'; snap "feat: b"
+shimloop "plain files"
+
+# A modified UTF-16 file also reads the old blob and runs the decoder.
+base; put src/le.txt "\377\376$(u16 le "first")"; snap "feat: utf16"; BASE="$TIP"
+put src/le.txt "\377\376$(u16 le "first")$(u16 le "second")"; snap "feat: utf16 edit"
+shimloop "modified UTF-16 file"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

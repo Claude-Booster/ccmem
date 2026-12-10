@@ -64,5 +64,25 @@ jobs:
           fi
           echo "As expected, the old scan fails the harness; its misses are the FAIL lines above."
 
+      # The canonical scan before the superset merge (blob 7c1b533) must miss EXACTLY the cases
+      # added with the merge (baseline/expected-misses-7c1b533.txt, one name per line): every
+      # new check is shown to be needed, and none of the older cases regressed in the new file.
+      - name: Harness against the previous canonical scan (must miss exactly the new cases)
+        run: |
+          rc=0
+          VERIFY_LOGIC=.github/tests/baseline/verify-7c1b533.logic.sh bash .github/tests/verify-test.sh             > "$RUNNER_TEMP/prev.log" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/prev.log"
+          if [ "$rc" -ne 1 ] || grep -q 'FIXTURE ERROR' "$RUNNER_TEMP/prev.log"; then
+            echo "::error::the harness did not run to completion against the previous scan (exit $rc)"
+            exit 1
+          fi
+          grep '^  FAIL: ' "$RUNNER_TEMP/prev.log" | sed -e 's/^  FAIL: //' -e 's/ (want .*$//'             | LC_ALL=C sort > "$RUNNER_TEMP/prev.missed"
+          LC_ALL=C sort .github/tests/baseline/expected-misses-7c1b533.txt > "$RUNNER_TEMP/prev.expected"
+          if ! diff "$RUNNER_TEMP/prev.expected" "$RUNNER_TEMP/prev.missed"; then
+            echo "::error::the previous scan misses a different set of cases than expected (< expected, > actual)"
+            exit 1
+          fi
+          echo "As expected, the previous scan misses exactly the $(wc -l < "$RUNNER_TEMP/prev.expected") new cases and passes every other one."
+
       - name: Hook self-test
         run: bash .githooks/test-hooks.sh
