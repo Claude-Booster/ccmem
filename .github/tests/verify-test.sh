@@ -357,12 +357,28 @@ expect fail "two-word phrase wrapped across added lines"
 base; put src/le.txt "\377\376$(u16 le ZZLEAK)$(u16 le WORDZZ)"; snap "feat: utf16 split"; pr
 expect fail "word split across two lines of a UTF-16LE file"
 
+base; put src/a.txt 'ZZLEAK\n'; snap "feat: first piece"; put src/a.txt 'ZZLEAK\nWORDZZ\n'; snap "feat: second piece"; pr
+expect fail "word split across two commits"
+
+base; put src/le.txt "\377\376$(u16 le "ZZ~BE")"; snap "feat: first piece"
+put src/le.txt "\377\376$(u16 le "ZZ~BE")$(u16 le "RZZ")"; snap "feat: second piece"; pr "$WORD_U"
+expect fail "non-ASCII word split across two commits of a UTF-16LE file"
+
+base; put src/le.txt "\377\376$(u16 le "ZZ~BE")$(u16 le "RZZ")"; snap "feat: utf16 split"; pr "$WORD_U"
+expect fail "non-ASCII word split across two lines of a UTF-16LE file"
+
+base; put src/a.txt 'a\nb\nc\nd\nZZ\nLEAK\nWORD\nZZ\n'; snap "feat: split late"; pr
+expect fail "word split across lines 5 to 8 (second join window)"
+
 base; put src/a.txt 'alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\n'; snap "feat: clean lines"; pr
 expect pass "many clean consecutive lines pass"
 
 echo "commit id cases:"
 base; put src/a.txt 'clean\n'; snap "feat: a"; run pull_request "not-a-commit-id" "$TIP"
 expect fail "a base id that is not hex fails"
+
+base; put src/a.txt 'clean\n'; snap "feat: a"; run pull_request "$BASE" "not-a-commit-id"
+expect fail "a head id that is not hex fails"
 
 # shimloop LABEL: the fixture just built (BASE, TIP) is run once clean through the git shim,
 # then once per git call with that call forced to fail; every one of those runs must fail.

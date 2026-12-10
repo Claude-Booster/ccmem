@@ -19,7 +19,8 @@
 #    commit messages; changed paths (also a path holding a line break);
 #  - split words: a word broken by line breaks is found when the pieces sit on consecutive
 #    ADDED lines (up to 4 pieces, 3 line breaks), joined with nothing, with a trailing
-#    backslash or hyphen dropped, or with one space;
+#    backslash or hyphen dropped, or with one space. This is done per commit and also on the
+#    net change of the whole range, so pieces added by different commits are found;
 #  - UTF-16: a changed file that starts with a BOM or looks like BOM-less UTF-16 is decoded
 #    strictly with python3 and scanned as text (non-ASCII words too); if python3 is missing
 #    or the decode fails, the step fails;
@@ -30,7 +31,8 @@
 # separated by an unchanged or removed line, a hunk boundary, other text, or by more than 3
 # line breaks; a word split across the lines of a commit message; encodings other than
 # UTF-8/ASCII and UTF-16 (for example UTF-32 or base64); BOM-less UTF-16 made mostly of
-# non-Latin letters (not recognised as UTF-16: only its ASCII words are found); and a pull request that edits this
+# non-Latin letters, or whose UTF-16 look only shows after its first 8 KiB (not recognised
+# as UTF-16: only its ASCII words are found); and a pull request that edits this
 # workflow itself (on pull_request the PR's own copy runs; guard it with CODEOWNERS or a
 # ruleset). Fork and Dependabot PRs get no secrets, so the scan fails closed on them (by design).
 #
@@ -100,10 +102,13 @@ jobs:
           # Every commit in the range is scanned, not only the net diff: a word added in one
           # commit and removed in the next is still published in history. First push or
           # unknown base -> the whole history of head, root commit included.
+          # netbase: what the net change is measured from (the empty tree when the base is unknown).
           if git cat-file -e "${BASE_SHA:-}^{commit}" 2>/dev/null; then
             range="$BASE_SHA..$HEAD_SHA"
+            netbase="$BASE_SHA"
           else
             range="$HEAD_SHA"
+            netbase="$(git hash-object -t tree --stdin < /dev/null)"
           fi
           git rev-list --count "$range" > "$tmp/count"
           commits="$(cat "$tmp/count")"
@@ -234,6 +239,10 @@ jobs:
           rawre='^:[0-7]{6} [0-7]{6} [0-9a-f]{40,64} [0-9a-f]{40,64} [A-Z]$'
           : > "$tmp/names.all"
           : > "$tmp/ent.all"
+          # The net change of the whole range (netbase to head) is listed too: pieces of a word that
+          # were added by different commits sit side by side only there.
+          git diff -z --raw --no-abbrev --no-renames --diff-filter=d "$netbase" "$HEAD_SHA" > "$tmp/net.z"
+          cat "$tmp/raw.z" "$tmp/net.z" > "$tmp/raw.all"
           while IFS= read -r -d '' -u 4 meta; do
             meta="${meta#$'\n'}"   # git may put a line break between commits' entries
             [ -n "$meta" ] || continue
@@ -241,7 +250,7 @@ jobs:
             [[ "$meta" =~ $rawre ]] || die "unexpected entry in the change list from git log."
             printf '%s\0' "$p" >> "$tmp/names.all"
             printf '%s\t%s\0' "${meta#:}" "$p" >> "$tmp/ent.all"
-          done 4< "$tmp/raw.z"
+          done 4< "$tmp/raw.all"
           # LC_ALL=C: compare names byte for byte. In a locale collation, two different names
           # can compare equal and `sort -u` would silently drop one of them.
           LC_ALL=C sort -zu "$tmp/names.all" > "$tmp/names"
@@ -271,6 +280,9 @@ jobs:
             git --literal-pathspecs log -p -m --root --full-history -U0 --text --no-textconv --no-ext-diff \
                 --no-color --no-renames --format= "$range" -- "$f" > "$tmp/diff"
             scan_diff "$tmp/diff" "$label" ""
+            git --literal-pathspecs diff -U0 --text --no-textconv --no-ext-diff --no-color --no-renames \
+                "$netbase" "$HEAD_SHA" -- "$f" > "$tmp/net.diff"
+            scan_diff "$tmp/net.diff" "$label" " (net change)"
           done 3< "$tmp/names"
 
           # 1b) What each changed entry is: a submodule pointer (mode 160000) cannot be scanned, so
