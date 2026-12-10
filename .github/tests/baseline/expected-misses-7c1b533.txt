@@ -1,0 +1,18 @@
+added gitlink fails
+changed gitlink fails
+file replaced by a gitlink fails
+non-ASCII word in a UTF-16LE file with BOM
+non-ASCII word in a UTF-16BE file with BOM
+non-ASCII word in a UTF-16LE file without BOM
+non-ASCII word in a UTF-16BE file without BOM
+non-ASCII word added to an existing UTF-16LE file
+UTF-16 file that cannot be decoded fails closed
+a failing UTF-16 decoder fails closed
+word split across two added lines
+word split with a trailing hyphen
+word split with a trailing backslash
+word split across four added lines (three line breaks)
+word split across indented CRLF lines
+two-word phrase wrapped across added lines
+word split across two lines of a UTF-16LE file
+a base id that is not hex fails
