@@ -13,7 +13,7 @@ suite in this repo — there is no separate repo for it.
 
 ```bash
 bash .githooks/setup-hooks.sh     # activate the commit guard in a fresh clone
-bash .githooks/test-hooks.sh      # guard self-test (should pass 10/10)
+bash .githooks/test-hooks.sh      # guard self-test (all cases should pass; prints passed/failed totals)
 ```
 
 ## The guard
