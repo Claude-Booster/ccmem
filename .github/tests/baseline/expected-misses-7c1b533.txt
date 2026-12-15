@@ -8,6 +8,8 @@ non-ASCII word in a UTF-16BE file without BOM
 non-ASCII word added to an existing UTF-16LE file
 UTF-16 file that cannot be decoded fails closed
 a failing UTF-16 decoder fails closed
+a missing python3 fails closed on a UTF-16 file
+missing python3 is reported as such
 word split across two added lines
 word split with a trailing hyphen
 word split with a trailing backslash
