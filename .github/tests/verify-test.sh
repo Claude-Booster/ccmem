@@ -335,6 +335,20 @@ mkdir -p "$TMP/nopy"; printf '#!/bin/sh\nexit 1\n' > "$TMP/nopy/python3"; chmod 
 base; put src/le.txt "\377\376$(u16 le "clean")"; snap "feat: utf16le clean"; RUNPATH="$TMP/nopy:$PATH" pr
 expect fail "a failing UTF-16 decoder fails closed"
 
+# python3 absent altogether (not just failing): a PATH holding every tool on the real PATH except
+# python3. The step must stop on its own "python3 is not available" error, not pass unscanned.
+mkdir -p "$TMP/nopy3"
+for d in $(printf '%s' "$PATH" | tr ':' ' '); do
+  for f in "$d"/*; do
+    n="${f##*/}"
+    case "$n" in python3|python3.*) continue ;; esac
+    [ -x "$f" ] && [ ! -e "$TMP/nopy3/$n" ] && ln -s "$f" "$TMP/nopy3/$n"
+  done
+done
+base; put src/le.txt "\377\376$(u16 le "clean")"; snap "feat: utf16le clean"; RUNPATH="$TMP/nopy3" pr
+expect fail "a missing python3 fails closed on a UTF-16 file"
+grep -aq 'python3 is not available' "$OUT" && ok "missing python3 is reported as such" || no "missing python3 is reported as such"
+
 echo "split-word cases (a word broken by line breaks in added lines):"
 base; put src/a.txt 'ZZLEAK\nWORDZZ\n'; snap "feat: split"; pr
 expect fail "word split across two added lines"

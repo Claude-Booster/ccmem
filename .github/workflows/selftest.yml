@@ -70,13 +70,13 @@ jobs:
       - name: Harness against the previous canonical scan (must miss exactly the new cases)
         run: |
           rc=0
-          VERIFY_LOGIC=.github/tests/baseline/verify-7c1b533.logic.sh bash .github/tests/verify-test.sh             > "$RUNNER_TEMP/prev.log" 2>&1 || rc=$?
+          VERIFY_LOGIC=.github/tests/baseline/verify-7c1b533.logic.sh bash .github/tests/verify-test.sh > "$RUNNER_TEMP/prev.log" 2>&1 || rc=$?
           cat "$RUNNER_TEMP/prev.log"
           if [ "$rc" -ne 1 ] || grep -q 'FIXTURE ERROR' "$RUNNER_TEMP/prev.log"; then
             echo "::error::the harness did not run to completion against the previous scan (exit $rc)"
             exit 1
           fi
-          grep '^  FAIL: ' "$RUNNER_TEMP/prev.log" | sed -e 's/^  FAIL: //' -e 's/ (want .*$//'             | LC_ALL=C sort > "$RUNNER_TEMP/prev.missed"
+          grep '^  FAIL: ' "$RUNNER_TEMP/prev.log" | sed -e 's/^  FAIL: //' -e 's/ (want .*$//' | LC_ALL=C sort > "$RUNNER_TEMP/prev.missed"
           LC_ALL=C sort .github/tests/baseline/expected-misses-7c1b533.txt > "$RUNNER_TEMP/prev.expected"
           if ! diff "$RUNNER_TEMP/prev.expected" "$RUNNER_TEMP/prev.missed"; then
             echo "::error::the previous scan misses a different set of cases than expected (< expected, > actual)"
